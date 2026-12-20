@@ -4,9 +4,14 @@
 
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
+
 import gitlab
 import pytest
+from ansible_collections.community.internal_test_tools.tests.unit.plugins.modules.utils import set_module_args
 
+from ansible_collections.community.general.plugins.modules import gitlab_project_access_token
 from ansible_collections.community.general.plugins.modules.gitlab_project_access_token import GitLabProjectAccessToken
 
 # python-gitlab 3.1+ is needed for python-gitlab access tokens api
@@ -132,3 +137,126 @@ class TestGitlabProjectAccessToken(GitlabModuleTestCase):
 
         rvalue = self.moduleUtil.revoke_access_token()
         self.assertEqual(rvalue, True)
+
+
+@pytest.fixture
+def module_args():
+    return {
+        "api_url": "https://gitlab.example.invalid",
+        "api_token": "fake-api-token",
+        "project": "test-group/test-project",
+        "name": "test-token",
+        "scopes": ["api"],
+        "access_level": "developer",
+        "expires_at": "2027-12-31",
+    }
+
+
+@pytest.fixture
+def existing_token(mocker, module_args):
+    attrs = {key: module_args[key] for key in ("name", "scopes", "expires_at")}
+    attrs.update(id=691, access_level=30, revoked=False)
+    return SimpleNamespace(**attrs, _attrs=attrs, delete=mocker.Mock())
+
+
+@pytest.fixture
+def project(mocker, existing_token):
+    project = mocker.Mock()
+    project.access_tokens.list.return_value = [existing_token]
+    project.access_tokens.create.return_value = SimpleNamespace(
+        _attrs=dict(existing_token._attrs, id=692, token="new-token-secret")
+    )
+    instance = mocker.Mock()
+    instance.projects.get.return_value = project
+    mocker.patch.object(gitlab_project_access_token, "gitlab_authentication", return_value=instance)
+    return project
+
+
+@pytest.fixture
+def run_module(capsys, module_args, project):
+    def run(**overrides):
+        with set_module_args(dict(module_args, **overrides)), pytest.raises(SystemExit):
+            gitlab_project_access_token.main()
+        return json.loads(capsys.readouterr().out)
+
+    return run
+
+
+@pytest.mark.parametrize("recreate", ["never", "always", "state_change"])
+@pytest.mark.parametrize(
+    "changes",
+    [{}, {"scopes": ["read_api"]}, {"access_level": "reporter"}, {"expires_at": "2027-06-30"}],
+    ids=["matching", "different-scopes", "different-access-level", "different-expiration"],
+)
+def test_existing_access_token(run_module, project, existing_token, mocker, recreate, changes, module_args):
+    compare = mocker.spy(GitLabProjectAccessToken, "access_tokens_equal")
+
+    result = run_module(recreate=recreate, **changes)
+
+    if recreate == "state_change":
+        compare.assert_called_once()
+    else:
+        compare.assert_not_called()
+    changed = recreate == "always" or (recreate == "state_change" and bool(changes))
+    if changed:
+        assert result["changed"]
+        assert result["msg"] == "Successfully created access token"
+        assert result["access_token"] == project.access_tokens.create.return_value._attrs
+    else:
+        assert not result["changed"]
+        assert result["msg"] == "Access token already exists"
+        assert result["access_token"] == existing_token._attrs
+
+    if changed:
+        existing_token.delete.assert_called_once_with()
+        expected_args = {key: module_args[key] for key in ("name", "scopes", "expires_at")}
+        expected_args.update(changes)
+        expected_args["access_level"] = 20 if "access_level" in changes else 30
+        project.access_tokens.create.assert_called_once_with(expected_args)
+    else:
+        existing_token.delete.assert_not_called()
+        project.access_tokens.create.assert_not_called()
+
+
+@pytest.mark.parametrize("recreate", ["never", "always", "state_change"])
+@pytest.mark.parametrize("token_state", ["missing", "matching", "different"])
+def test_present_check_mode(run_module, project, existing_token, mocker, recreate, token_state):
+    if token_state == "missing":
+        project.access_tokens.list.return_value = []
+    elif token_state == "different":
+        existing_token.scopes = ["read_api"]
+    compare = mocker.spy(GitLabProjectAccessToken, "access_tokens_equal")
+    create = mocker.spy(GitLabProjectAccessToken, "create_access_token")
+    revoke = mocker.spy(GitLabProjectAccessToken, "revoke_access_token")
+
+    result = run_module(recreate=recreate, _ansible_check_mode=True)
+
+    assert result["changed"]
+    assert result["msg"] == "Successfully created access token"
+    assert result["access_token"] == {}
+    compare.assert_not_called()
+    create.assert_not_called()
+    revoke.assert_not_called()
+    existing_token.delete.assert_not_called()
+    project.access_tokens.create.assert_not_called()
+
+
+@pytest.mark.parametrize("recreate", ["never", "always", "state_change"])
+@pytest.mark.parametrize("check_mode", [False, True])
+def test_create_missing_access_token(run_module, project, existing_token, mocker, module_args, recreate, check_mode):
+    project.access_tokens.list.return_value = []
+    compare = mocker.spy(GitLabProjectAccessToken, "access_tokens_equal")
+
+    result = run_module(recreate=recreate, _ansible_check_mode=check_mode)
+
+    assert result["changed"]
+    assert result["msg"] == "Successfully created access token"
+    compare.assert_not_called()
+    existing_token.delete.assert_not_called()
+    if check_mode:
+        assert result["access_token"] == {}
+        project.access_tokens.create.assert_not_called()
+    else:
+        assert result["access_token"] == project.access_tokens.create.return_value._attrs
+        expected_args = {key: module_args[key] for key in ("name", "scopes", "expires_at")}
+        project.access_tokens.create.assert_called_once_with(dict(expected_args, access_level=30))

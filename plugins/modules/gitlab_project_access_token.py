@@ -314,53 +314,25 @@ def main():
             module.exit_json(changed=False, msg="Access token does not exists")
 
     if state == "present":
+        if module.check_mode:
+            module.exit_json(changed=True, msg="Successfully created access token", access_token={})
         if gitlab_access_token_exists:
-            if gitlab_access_token.access_tokens_equal():
-                if recreate == "always":
-                    gitlab_access_token.revoke_access_token()
-                    gitlab_access_token.create_access_token(
-                        project,
-                        {"name": name, "scopes": scopes, "access_level": access_level, "expires_at": expires_at},
-                    )
-                    module.exit_json(
-                        changed=True,
-                        msg="Successfully recreated access token",
-                        access_token=gitlab_access_token.access_token_object._attrs,
-                    )
-                else:
-                    module.exit_json(
-                        changed=False,
-                        msg="Access token already exists",
-                        access_token=gitlab_access_token.access_token_object._attrs,
-                    )
-            else:
-                if recreate == "never":
-                    module.fail_json(
-                        msg="Access token already exists and its state is different. It can not be updated without recreating."
-                    )
-                else:
-                    gitlab_access_token.revoke_access_token()
-                    gitlab_access_token.create_access_token(
-                        project,
-                        {"name": name, "scopes": scopes, "access_level": access_level, "expires_at": expires_at},
-                    )
-                    module.exit_json(
-                        changed=True,
-                        msg="Successfully recreated access token",
-                        access_token=gitlab_access_token.access_token_object._attrs,
-                    )
-        else:
-            gitlab_access_token.create_access_token(
-                project, {"name": name, "scopes": scopes, "access_level": access_level, "expires_at": expires_at}
-            )
-            if module.check_mode:
-                module.exit_json(changed=True, msg="Successfully created access token", access_token={})
+            if recreate == "always" or (recreate == "state_change" and not gitlab_access_token.access_tokens_equal()):
+                gitlab_access_token.revoke_access_token()
             else:
                 module.exit_json(
-                    changed=True,
-                    msg="Successfully created access token",
+                    changed=False,
+                    msg="Access token already exists",
                     access_token=gitlab_access_token.access_token_object._attrs,
                 )
+        gitlab_access_token.create_access_token(
+            project, {"name": name, "scopes": scopes, "access_level": access_level, "expires_at": expires_at}
+        )
+        module.exit_json(
+            changed=True,
+            msg="Successfully created access token",
+            access_token=gitlab_access_token.access_token_object._attrs,
+        )
 
 
 if __name__ == "__main__":
