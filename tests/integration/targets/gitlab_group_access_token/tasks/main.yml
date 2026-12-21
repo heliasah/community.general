@@ -13,6 +13,11 @@
     name: python-gitlab
     state: present
 
+- name: Set token expiration dates
+  ansible.builtin.set_fact:
+    gitlab_token_expires_at: "{{ '%Y-%m-%d' | ansible.builtin.strftime((now(utc=true).timestamp() | int) + 86400 * 30, utc=true) }}"
+    gitlab_token_updated_expires_at: "{{ '%Y-%m-%d' | ansible.builtin.strftime((now(utc=true).timestamp() | int) + 86400 * 60, utc=true) }}"
+
 - block:
     - name: Try to create access token in nonexisting group
       community.general.gitlab_group_access_token:
@@ -22,7 +27,7 @@
         group: "some_nonexisting_group"
         name: "{{ gitlab_token_name }}"
         state: present
-        expires_at: '2025-01-01'
+        expires_at: "{{ gitlab_token_updated_expires_at }}"
         access_level: developer
         scopes:
           - api
@@ -57,6 +62,33 @@
           - create_efail_token_status is failed
   ignore_errors: true
 
+- name: Check missing access token in check mode
+  community.general.gitlab_group_access_token:
+    api_token: "{{ gitlab_api_token }}"
+    api_url: "{{ gitlab_api_url }}"
+    validate_certs: "{{ gitlab_validate_certs }}"
+    group: "{{ gitlab_group_name }}"
+    name: "{{ gitlab_token_name }}"
+    state: present
+    expires_at: "{{ gitlab_token_expires_at }}"
+    access_level: developer
+    scopes:
+      - api
+      - read_api
+    recreate: "{{ item }}"
+  check_mode: true
+  loop:
+    - never
+    - always
+    - state_change
+  register: check_missing_token_status
+- name: Assert that checking missing token reports a change without returning a token
+  ansible.builtin.assert:
+    that:
+      - item is changed
+      - item.access_token == {}
+  loop: "{{ check_missing_token_status.results }}"
+
 - name: Create access token
   community.general.gitlab_group_access_token:
     api_token: "{{ gitlab_api_token }}"
@@ -65,7 +97,7 @@
     group: "{{ gitlab_group_name }}"
     name: "{{ gitlab_token_name }}"
     state: present
-    expires_at: '2024-12-31'
+    expires_at: "{{ gitlab_token_expires_at }}"
     access_level: developer
     scopes:
       - api
@@ -77,6 +109,33 @@
       - create_token_status is changed
       - create_token_status.access_token.token is defined
 
+- name: Check matching access token in check mode
+  community.general.gitlab_group_access_token:
+    api_token: "{{ gitlab_api_token }}"
+    api_url: "{{ gitlab_api_url }}"
+    validate_certs: "{{ gitlab_validate_certs }}"
+    group: "{{ gitlab_group_name }}"
+    name: "{{ gitlab_token_name }}"
+    state: present
+    expires_at: "{{ gitlab_token_expires_at }}"
+    access_level: developer
+    scopes:
+      - api
+      - read_api
+    recreate: "{{ item }}"
+  check_mode: true
+  loop:
+    - never
+    - always
+    - state_change
+  register: check_matching_token_status
+- name: Assert that checking matching token reports a change without returning a token
+  ansible.builtin.assert:
+    that:
+      - item is changed
+      - item.access_token == {}
+  loop: "{{ check_matching_token_status.results }}"
+
 - name: Check existing access token recreate=never (default)
   community.general.gitlab_group_access_token:
     api_token: "{{ gitlab_api_token }}"
@@ -85,7 +144,7 @@
     group: "{{ gitlab_group_name }}"
     name: "{{ gitlab_token_name }}"
     state: present
-    expires_at: '2024-12-31'
+    expires_at: "{{ gitlab_token_expires_at }}"
     access_level: developer
     scopes:
       - api
@@ -95,6 +154,7 @@
   ansible.builtin.assert:
     that:
       - check_token_status is not changed
+      - check_token_status.access_token.id == create_token_status.access_token.id
       - check_token_status.access_token.token is not defined
 
 - name: Check existing access token with recreate=state_change
@@ -105,7 +165,7 @@
     group: "{{ gitlab_group_name }}"
     name: "{{ gitlab_token_name }}"
     state: present
-    expires_at: '2024-12-31'
+    expires_at: "{{ gitlab_token_expires_at }}"
     access_level: developer
     scopes:
       - api
@@ -118,27 +178,54 @@
       - check_recreate_token_status is not changed
       - check_recreate_token_status.access_token.token is not defined
 
-- block:
-    - name: Try to change existing access token with recreate=never
-      community.general.gitlab_group_access_token:
-        api_token: "{{ gitlab_api_token }}"
-        api_url: "{{ gitlab_api_url }}"
-        validate_certs: "{{ gitlab_validate_certs }}"
-        group: "{{ gitlab_group_name }}"
-        name: "{{ gitlab_token_name }}"
-        state: present
-        expires_at: '2025-01-01'
-        access_level: developer
-        scopes:
-          - api
-          - read_api
-      register: change_token_status
-  always:
-    - name: Assert that token change with recreate=never fails
-      ansible.builtin.assert:
-        that:
-          - change_token_status is failed
-  ignore_errors: true
+- name: Check different access token in check mode
+  community.general.gitlab_group_access_token:
+    api_token: "{{ gitlab_api_token }}"
+    api_url: "{{ gitlab_api_url }}"
+    validate_certs: "{{ gitlab_validate_certs }}"
+    group: "{{ gitlab_group_name }}"
+    name: "{{ gitlab_token_name }}"
+    state: present
+    expires_at: "{{ gitlab_token_updated_expires_at }}"
+    access_level: developer
+    scopes:
+      - api
+      - read_api
+    recreate: "{{ item }}"
+  check_mode: true
+  loop:
+    - never
+    - always
+    - state_change
+  register: check_different_token_status
+- name: Assert that checking different token reports a change without returning a token
+  ansible.builtin.assert:
+    that:
+      - item is changed
+      - item.access_token == {}
+  loop: "{{ check_different_token_status.results }}"
+
+- name: Keep existing access token with recreate=never
+  community.general.gitlab_group_access_token:
+    api_token: "{{ gitlab_api_token }}"
+    api_url: "{{ gitlab_api_url }}"
+    validate_certs: "{{ gitlab_validate_certs }}"
+    group: "{{ gitlab_group_name }}"
+    name: "{{ gitlab_token_name }}"
+    state: present
+    expires_at: "{{ gitlab_token_updated_expires_at }}"
+    access_level: developer
+    scopes:
+      - api
+      - read_api
+  register: change_token_status
+- name: Assert that recreate=never keeps the existing token
+  ansible.builtin.assert:
+    that:
+      - change_token_status is not changed
+      - change_token_status.access_token.id == create_token_status.access_token.id
+      - change_token_status.access_token.expires_at == gitlab_token_expires_at
+      - change_token_status.access_token.token is not defined
 
 - name: Try to change existing access token with recreate=state_change
   community.general.gitlab_group_access_token:
@@ -148,7 +235,7 @@
     group: "{{ gitlab_group_name }}"
     name: "{{ gitlab_token_name }}"
     state: present
-    expires_at: '2025-01-01'
+    expires_at: "{{ gitlab_token_updated_expires_at }}"
     access_level: developer
     scopes:
       - api
@@ -159,9 +246,11 @@
   ansible.builtin.assert:
     that:
       - change_recreate_token_status is changed
+      - change_recreate_token_status.access_token.id != create_token_status.access_token.id
+      - change_recreate_token_status.access_token.expires_at == gitlab_token_updated_expires_at
       - change_recreate_token_status.access_token.token is defined
 
-- name: Try to change existing access token with recreate=always
+- name: Check changed access token with recreate=state_change
   community.general.gitlab_group_access_token:
     api_token: "{{ gitlab_api_token }}"
     api_url: "{{ gitlab_api_url }}"
@@ -169,7 +258,29 @@
     group: "{{ gitlab_group_name }}"
     name: "{{ gitlab_token_name }}"
     state: present
-    expires_at: '2025-01-01'
+    expires_at: "{{ gitlab_token_updated_expires_at }}"
+    access_level: developer
+    scopes:
+      - api
+      - read_api
+    recreate: state_change
+  register: check_changed_token_status
+- name: Assert that the changed token is not recreated again
+  ansible.builtin.assert:
+    that:
+      - check_changed_token_status is not changed
+      - check_changed_token_status.access_token.id == change_recreate_token_status.access_token.id
+      - check_changed_token_status.access_token.token is not defined
+
+- name: Recreate matching access token with recreate=always
+  community.general.gitlab_group_access_token:
+    api_token: "{{ gitlab_api_token }}"
+    api_url: "{{ gitlab_api_url }}"
+    validate_certs: "{{ gitlab_validate_certs }}"
+    group: "{{ gitlab_group_name }}"
+    name: "{{ gitlab_token_name }}"
+    state: present
+    expires_at: "{{ gitlab_token_updated_expires_at }}"
     access_level: developer
     scopes:
       - api
@@ -180,7 +291,28 @@
   ansible.builtin.assert:
     that:
       - change_recreate1_token_status is changed
+      - change_recreate1_token_status.access_token.id != change_recreate_token_status.access_token.id
       - change_recreate1_token_status.access_token.token is defined
+
+- name: Revoke access token in check mode
+  community.general.gitlab_group_access_token:
+    api_token: "{{ gitlab_api_token }}"
+    api_url: "{{ gitlab_api_url }}"
+    validate_certs: "{{ gitlab_validate_certs }}"
+    group: "{{ gitlab_group_name }}"
+    name: "{{ gitlab_token_name }}"
+    state: absent
+    expires_at: "{{ gitlab_token_updated_expires_at }}"
+    access_level: developer
+    scopes:
+      - api
+      - read_api
+  check_mode: true
+  register: check_revoke_token_status
+- name: Assert that revocation in check mode reports a change
+  ansible.builtin.assert:
+    that:
+      - check_revoke_token_status is changed
 
 - name: Revoke access token
   community.general.gitlab_group_access_token:
@@ -190,7 +322,7 @@
     group: "{{ gitlab_group_name }}"
     name: "{{ gitlab_token_name }}"
     state: absent
-    expires_at: '2024-12-31'
+    expires_at: "{{ gitlab_token_expires_at }}"
     access_level: developer
     scopes:
       - api
@@ -209,7 +341,7 @@
     group: "{{ gitlab_group_name }}"
     name: "{{ gitlab_token_name }}"
     state: absent
-    expires_at: '2024-12-31'
+    expires_at: "{{ gitlab_token_expires_at }}"
     access_level: developer
     scopes:
       - api
